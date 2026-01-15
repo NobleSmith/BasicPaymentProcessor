@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "dist-tests",
+    "noEmitOnError": false,
+    "module": "ES2020",
+    "moduleResolution": "Node",
+    "typeRoots": ["./lib-test-types"],
+    "types": []
+  },
+  "include": [
+    "src/config/cors.ts",
+    "src/config/cors.test.ts",
+    "src/lib/idempotency.ts",
+    "src/lib/idempotency.test.ts",
+    "src/routes/paypal-webhook-handler.ts",
+    "src/routes/stripe-webhook-handler.ts",
+    "src/routes/webhooks-stripe.test.ts",
+    "src/routes/webhooks-paypal.test.ts",
+    "lib-test-types/**/*.d.ts"
+  ]
+}

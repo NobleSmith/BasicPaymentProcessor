@@ -1,0 +1,87 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model Buyer {
+  id                    String   @id @default(cuid())
+  email                 String   @unique
+  firstName             String
+  lastName              String
+  marketingOptIn        Boolean  @default(false)
+  mailerLiteSubscriberId String?
+  marketingStatus       String?
+  marketingStatusAt     DateTime?
+  orders                Order[]
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+model Gift {
+  id                 String   @id @default(cuid())
+  isGift             Boolean  @default(false)
+  recipientEmail     String?
+  recipientFirstName String?
+  recipientLastName  String?
+  note               String?
+  deliverAt          DateTime?
+  orders             Order[]
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
+
+model Order {
+  id                    String      @id @default(cuid())
+  status                String
+  rail                  String
+  subtotalCents         Int
+  discountCents         Int
+  taxCents              Int
+  totalCents            Int
+  currency              String
+  couponCode            String?
+  paypalOrderId         String?     @unique
+  stripePaymentIntentId String?     @unique
+  paidAt                DateTime?
+  notifiedAt            DateTime?
+  buyerId               String
+  giftId                String?
+  buyer                 Buyer       @relation(fields: [buyerId], references: [id])
+  gift                  Gift?       @relation(fields: [giftId], references: [id])
+  items                 OrderItem[]
+  webhookEvents         WebhookEvent[]
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  @@index([buyerId])
+}
+
+model WebhookEvent {
+  id        String   @id @default(cuid())
+  provider  String
+  eventId   String
+  type      String?
+  orderId   String?
+  order     Order?   @relation(fields: [orderId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@unique([provider, eventId])
+  @@index([orderId])
+}
+
+model OrderItem {
+  id             String   @id @default(cuid())
+  orderId        String
+  sku            String
+  name           String
+  unitPriceCents Int
+  qty            Int
+  order          Order    @relation(fields: [orderId], references: [id])
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([orderId])
+}

@@ -1,0 +1,8 @@
+node_modules
+dist
+dist-tests
+*.db
+.DS_Store
+.tsx-run-*
+dev.db-journal
+.env

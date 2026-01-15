@@ -1,0 +1,329 @@
+{
+  "meta": {
+    "name": "email-challenge-checkout",
+    "version": "2.0.0",
+    "currency": "USD",
+    "locale": "en-US"
+  },
+  "products": [
+    {
+      "id": "email-challenge",
+      "name": "Email Challenge",
+      "priceCents": 9900,
+      "mailerliteGroup": "ML_GROUP_EMAIL_COURSE"
+    },
+    {
+      "id": "30day-nonfiction-challenge",
+      "name": "30-Day Nonfiction Challenge",
+      "priceCents": 9900
+    }
+  ],
+  "addons": [
+    {
+      "id": "test-addon",
+      "name": "Test Addon",
+      "priceCents": 3700
+    }
+  ],
+  "payments": {
+    "rails": {
+      "stripe": {
+        "supports": ["card", "apple_pay", "afterpay_clearpay", "klarna"],
+        "stripeEnvKeys": {
+          "secret": "STRIPE_SECRET_KEY",
+          "webhookSecret": "STRIPE_WEBHOOK_SECRET"
+        },
+        "automaticPaymentMethods": true,
+        "paymentMethodTypes": ["card", "afterpay_clearpay", "klarna"],
+        "tax": { "enabled": false }
+      },
+      "paypal": {
+        "supports": ["paypal"],
+        "envKeys": {
+          "clientId": "PAYPAL_CLIENT_ID",
+          "clientSecret": "PAYPAL_CLIENT_SECRET",
+          "webhookId": "PAYPAL_WEBHOOK_ID"
+        },
+        "intent": "CAPTURE"
+      }
+    }
+  },
+  "schema": {
+    "CheckoutFormSubmissionV2": {
+      "type": "object",
+      "required": ["product", "buyer", "payment", "consents"],
+      "properties": {
+        "product": {
+          "type": "object",
+          "required": ["id"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "enum": ["email-challenge", "30day-nonfiction-challenge"]
+            },
+            "priceCents": { "type": "integer" }
+          }
+        },
+        "addons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "selected"],
+            "properties": {
+              "id": { "type": "string", "enum": ["test-addon"] },
+              "selected": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "buyer": {
+          "type": "object",
+          "required": ["email", "firstName", "lastName"],
+          "properties": {
+            "email": { "type": "string", "format": "email", "maxLength": 254 },
+            "firstName": { "type": "string", "minLength": 1, "maxLength": 100 },
+            "lastName": { "type": "string", "minLength": 1, "maxLength": 100 }
+          }
+        },
+        "gift": {
+          "type": "object",
+          "required": ["isGift"],
+          "properties": {
+            "isGift": { "type": "boolean" },
+            "recipient": {
+              "type": "object",
+              "properties": {
+                "email": { "type": "string", "format": "email" },
+                "firstName": { "type": "string" },
+                "lastName": { "type": "string" },
+                "note": { "type": "string", "maxLength": 2000 },
+                "deliverAt": { "type": "string", "format": "date-time" }
+              }
+            }
+          }
+        },
+        "payment": {
+          "type": "object",
+          "required": ["method"],
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": ["card", "apple_pay", "paypal", "afterpay_clearpay", "klarna"]
+            },
+            "coupon": { "type": ["string", "null"], "maxLength": 64 },
+            "billingAddress": {
+              "type": "object",
+              "properties": {
+                "line1": { "type": "string" },
+                "line2": { "type": "string" },
+                "city": { "type": "string" },
+                "state": { "type": "string" },
+                "postalCode": { "type": "string" },
+                "country": { "type": "string", "pattern": "^[A-Z]{2}$" }
+              }
+            },
+            "client": {
+              "type": "object",
+              "properties": {
+                "locale": { "type": "string" },
+                "timezone": { "type": "string" },
+                "userAgent": { "type": "string" }
+              }
+            }
+          }
+        },
+        "consents": {
+          "type": "object",
+          "required": ["termsAccepted"],
+          "properties": {
+            "termsAccepted": { "type": "boolean" },
+            "marketingOptIn": { "type": "boolean" }
+          }
+        },
+        "tracking": {
+          "type": "object",
+          "properties": {
+            "utm": { "type": "object", "additionalProperties": { "type": "string" } },
+            "referrer": { "type": "string" }
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "api": {
+    "routes": [
+      {
+        "path": "/checkout/session",
+        "method": "POST",
+        "validateWith": "CheckoutFormSubmissionV2",
+        "returns": {
+          "orderId": "uuid",
+          "amountSummary": {
+            "subtotalCents": "int",
+            "discountCents": "int",
+            "taxCents": "int",
+            "totalCents": "int"
+          },
+          "payment": {
+            "oneOf": [
+              {
+                "rail": "stripe",
+                "intentType": "payment_intent",
+                "clientSecret": "string",
+                "customerId": "string",
+                "supportedWallets": ["apple_pay"],
+                "allowedApm": ["afterpay_clearpay", "klarna"]
+              },
+              {
+                "rail": "paypal",
+                "approvalUrl": "string",
+                "orderId": "string"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "path": "/checkout/confirm",
+        "method": "POST",
+        "body": {
+          "orderId": "string",
+          "rail": "stripe|paypal",
+          "intentId": "string"
+        },
+        "returns": {
+          "status": "succeeded|requires_action|processing|failed",
+          "receiptUrl": "string|null",
+          "accessUrl": "string|null"
+        }
+      },
+      { "path": "/webhooks/stripe", "method": "POST" },
+      { "path": "/webhooks/paypal", "method": "POST" }
+    ]
+  },
+  "pricing": {
+    "couponPolicy": {
+      "normalize": "uppercase",
+      "maxLength": 64,
+      "apply": "percentage_or_fixed_amount"
+    },
+    "tax": {
+      "engine": "none",
+      "fallbackRatePct": 0.0
+    },
+    "computeTotalPseudo": [
+      "subtotal = base + sum(selected addon prices)",
+      "discount = coupon.apply(subtotal)",
+      "tax = taxEngine.compute(subtotal - discount, buyer.billingAddress)",
+      "total = subtotal - discount + tax"
+    ]
+  },
+  "rules": {
+    "requiredFields": ["buyer.email", "buyer.firstName", "buyer.lastName", "consents.termsAccepted"],
+    "gift": {
+      "requireRecipientIfGift": true,
+      "emailAtSuccess": true
+    },
+    "bnplEligibility": {
+      "afterpay_clearpay": { "minCents": 5000, "maxCents": 200000 },
+      "klarna": { "minCents": 1000, "maxCents": 250000 }
+    }
+  },
+  "db": {
+    "models": {
+      "Buyer": {
+        "id": "string @id @default(cuid())",
+        "email": "string @unique",
+        "firstName": "string",
+        "lastName": "string",
+        "stripeCustomerId": "string?"
+      },
+      "Gift": {
+        "id": "string @id @default(cuid())",
+        "isGift": "boolean",
+        "recipientEmail": "string?",
+        "recipientFirstName": "string?",
+        "recipientLastName": "string?",
+        "note": "string?",
+        "deliverAt": "DateTime?"
+      },
+      "Order": {
+        "id": "string @id @default(cuid())",
+        "status": "string", 
+        "rail": "string",
+        "subtotalCents": "int",
+        "discountCents": "int",
+        "taxCents": "int",
+        "totalCents": "int",
+        "currency": "string",
+        "couponCode": "string?",
+        "stripePaymentIntentId": "string?",
+        "paypalOrderId": "string?",
+        "buyerId": "string",
+        "giftId": "string?",
+        "createdAt": "DateTime @default(now())",
+        "updatedAt": "DateTime @updatedAt"
+      },
+      "OrderItem": {
+        "id": "string @id @default(cuid())",
+        "orderId": "string",
+        "sku": "string",
+        "name": "string",
+        "unitPriceCents": "int",
+        "qty": "int"
+      }
+    },
+    "relations": {
+      "Order_buyer": { "from": "Order.buyerId", "to": "Buyer.id" },
+      "Order_gift": { "from": "Order.giftId", "to": "Gift.id" },
+      "OrderItem_order": { "from": "OrderItem.orderId", "to": "Order.id" }
+    }
+  },
+  "esp": {
+    "provider": "MailerLite",
+    "envKeys": { "apiKey": "MAILERLITE_API_KEY" },
+    "groups": {
+      "newsletter": "ML_GROUP_NEWSLETTER"
+    },
+    "onPaid": {
+      "subscribeBuyer": true,
+      "subscribeBuyerToNewsletterIfMarketingOptIn": true,
+      "giftEmailRecipient": true
+    }
+  },
+  "security": {
+    "rateLimit": { "windowSeconds": 60, "max": 20 },
+    "idempotency": true,
+    "env": [
+      "STRIPE_SECRET_KEY",
+      "STRIPE_WEBHOOK_SECRET",
+      "PAYPAL_CLIENT_ID",
+      "PAYPAL_CLIENT_SECRET",
+      "PAYPAL_WEBHOOK_ID",
+      "MAILERLITE_API_KEY",
+      "ML_GROUP_NEWSLETTER",
+      "ML_GROUP_EMAIL_COURSE"
+    ],
+    "storeOnlyNonSensitiveCardData": true,
+    "webhookSignatureVerification": true
+  },
+  "examples": {
+    "createStripeCardSession": {
+      "product": { "id": "30day-nonfiction-challenge", "priceCents": 9900 },
+      "addons": [{ "id": "celebrity-book-promoter-script", "selected": true }],
+      "buyer": { "email": "reader@example.com", "firstName": "Ada", "lastName": "Lovelace" },
+      "gift": { "isGift": true, "recipient": { "email": "friend@example.com", "firstName": "Mary" } },
+      "payment": { "method": "card", "coupon": null },
+      "consents": { "termsAccepted": true, "marketingOptIn": true }
+    },
+    "createPayPalSession": {
+      "product": { "id": "30day-nonfiction-challenge", "priceCents": 9900 },
+      "addons": [],
+      "buyer": { "email": "reader@example.com", "firstName": "Ada", "lastName": "Lovelace" },
+      "gift": { "isGift": false },
+      "payment": { "method": "paypal" },
+      "consents": { "termsAccepted": true, "marketingOptIn": false }
+    }
+  }
+}

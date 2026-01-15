@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Email Challenge | Stripe Payment Element Playground</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="https://js.stripe.com/v3/"></script>
+  </head>
+  <body>
+    <main class="page">
+      <header class="hero">
+        <p class="eyebrow">Stripe Payment Element Sandbox</p>
+        <h1>Test Stripe Payment Element</h1>
+        <p class="subtitle">
+          Use Stripe’s prebuilt UI to verify server integrations before building the production checkout.
+        </p>
+        <div class="status" id="status">Loading configuration…</div>
+      </header>
+
+      <section class="panel">
+        <form id="buyer-form" class="checkout-form" autocomplete="on">
+          <div>
+            <h2>Buyer details</h2>
+            <div class="form-grid">
+              <label>
+                Email
+                <input type="email" name="email" required placeholder="you@example.com" value="demo@example.com" />
+              </label>
+              <label>
+                First name
+                <input type="text" name="firstName" required placeholder="Ada" value="Demo" />
+              </label>
+              <label>
+                Last name
+                <input type="text" name="lastName" required placeholder="Lovelace" value="User" />
+              </label>
+              <label class="checkbox">
+                <input type="checkbox" name="marketing" />
+                Email me updates about new challenges.
+              </label>
+            </div>
+          </div>
+          <div class="panel-header">
+            <h2>Payment Element</h2>
+            <p>Embed Stripe’s unified payment form directly in this page.</p>
+          </div>
+          <div id="payment-element" class="stripe-element"></div>
+          <button id="init-payment" class="primary" type="button">Load Payment Element</button>
+          <button id="confirm-payment" class="secondary" type="button" disabled>Confirm payment</button>
+        </form>
+      </section>
+    </main>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
