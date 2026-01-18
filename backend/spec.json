@@ -1,21 +1,16 @@
 {
   "meta": {
-    "name": "email-challenge-checkout",
+    "name": "primary-challenge-checkout",
     "version": "2.0.0",
     "currency": "USD",
     "locale": "en-US"
   },
   "products": [
     {
-      "id": "email-challenge",
-      "name": "Email Challenge",
+      "id": "primary-challenge",
+      "name": "The Primary Challenge",
       "priceCents": 9900,
-      "mailerliteGroup": "ML_GROUP_EMAIL_COURSE"
-    },
-    {
-      "id": "30day-nonfiction-challenge",
-      "name": "30-Day Nonfiction Challenge",
-      "priceCents": 9900
+      "mailerliteGroup": "ML_GROUP_PRIMARY_CHALLENGE"
     }
   ],
   "addons": [
@@ -59,7 +54,7 @@
           "properties": {
             "id": {
               "type": "string",
-              "enum": ["email-challenge", "30day-nonfiction-challenge"]
+              "enum": ["primary-challenge"]
             },
             "priceCents": { "type": "integer" }
           }
@@ -303,14 +298,14 @@
       "PAYPAL_WEBHOOK_ID",
       "MAILERLITE_API_KEY",
       "ML_GROUP_NEWSLETTER",
-      "ML_GROUP_EMAIL_COURSE"
+      "ML_GROUP_PRIMARY_CHALLENGE"
     ],
     "storeOnlyNonSensitiveCardData": true,
     "webhookSignatureVerification": true
   },
   "examples": {
     "createStripeCardSession": {
-      "product": { "id": "30day-nonfiction-challenge", "priceCents": 9900 },
+      "product": { "id": "primary-challenge", "priceCents": 9900 },
       "addons": [{ "id": "celebrity-book-promoter-script", "selected": true }],
       "buyer": { "email": "reader@example.com", "firstName": "Ada", "lastName": "Lovelace" },
       "gift": { "isGift": true, "recipient": { "email": "friend@example.com", "firstName": "Mary" } },
@@ -318,7 +313,7 @@
       "consents": { "termsAccepted": true, "marketingOptIn": true }
     },
     "createPayPalSession": {
-      "product": { "id": "30day-nonfiction-challenge", "priceCents": 9900 },
+      "product": { "id": "primary-challenge", "priceCents": 9900 },
       "addons": [],
       "buyer": { "email": "reader@example.com", "firstName": "Ada", "lastName": "Lovelace" },
       "gift": { "isGift": false },

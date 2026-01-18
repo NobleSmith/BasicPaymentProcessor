@@ -109,6 +109,8 @@ export function configureIdempotencyCache(configuration: IdempotencyCacheConfigu
 export function idempotency(req: Request, res: Response, next: NextFunction) {
   const key = req.header('Idempotency-Key');
   if (!key) return next();
+  // Request-level replay protection: this covers client retries and is separate
+  // from webhook receipt dedupe handled at the database layer.
   const cached = store.get(key);
   if (cached !== undefined) {
     const response = res.status(cached.status);

@@ -33,6 +33,8 @@ export function createPayPalWebhookRouter(overrides: DependencyOverrides = {}) {
     prisma: overrides.prisma ?? prisma,
     notifyPaid: overrides.notifyPaid ?? notifyOnPaid
   });
+  // Keep signature verification and webhook handling in one boundary so the raw-body
+  // requirement stays centralized and Postgres-friendly dedupe remains consistent.
   router.post('/', handler);
   return router;
 }

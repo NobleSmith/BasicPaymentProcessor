@@ -36,6 +36,8 @@ router.post('/', async (req, res) => {
     return res.status(400).send('Missing Stripe signature');
   }
 
+  // Signature verification is the only safe boundary for accepting raw webhook bodies.
+  // This keeps the handler idempotent and database-friendly by rejecting replayed or tampered payloads early.
   let event: Stripe.Event;
   try {
     event = stripe.webhooks.constructEvent(req.body as Buffer, signature, secret);
@@ -44,6 +46,8 @@ router.post('/', async (req, res) => {
   }
 
   try {
+    // Delegate to the single-writer webhook handler so we keep external ID uniqueness
+    // and monotonic status transitions centralized for Postgres-friendly dedupe.
     await processStripeWebhookEvent({
       event,
       prisma: prisma as unknown as StripeWebhookDependencies['prisma'],

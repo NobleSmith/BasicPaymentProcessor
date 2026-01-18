@@ -47,8 +47,8 @@ function selectDefaultProductId(products) {
   if (!Array.isArray(products) || products.length === 0) {
     return '';
   }
-  const emailChallenge = products.find((product) => product.id === 'email-challenge');
-  return emailChallenge?.id || products[0].id;
+  const primaryChallenge = products.find((product) => product.id === 'primary-challenge');
+  return primaryChallenge?.id || products[0].id;
 }
 
 async function loadConfig() {

@@ -14,7 +14,6 @@ import { validateCheckout } from '../lib/validator';
 import { computeAmount } from '../lib/pricing';
 import { getStripeSecretKey, isPayPalEnabled } from '../config/payments';
 import { createPayPalOrder } from '../lib/paypal';
-import { subscribeBuyer } from '../lib/mailerlite';
 
 /**
  * Router containing the checkout session and confirmation endpoints exposed by
@@ -89,58 +88,16 @@ function resolveProduct(productId?: string) {
 
 async function applyMarketingOptIn({
   buyer,
-  productDef,
   marketingOptIn
 }: {
   buyer: { id: string; email: string; firstName: string; lastName: string };
-  productDef: { mailerliteGroup?: string } | undefined;
   marketingOptIn?: boolean;
 }) {
   if (!marketingOptIn) {
     return;
   }
 
-  const marketingUpdate: {
-    marketingOptIn: boolean;
-    mailerLiteSubscriberId?: string;
-    marketingStatus?: string;
-    marketingStatusAt?: Date;
-  } = { marketingOptIn: true };
-
-  const groupIds = new Set<string>();
-  const newsletterGroupId = process.env.ML_GROUP_NEWSLETTER;
-  if (newsletterGroupId) {
-    groupIds.add(newsletterGroupId);
-  }
-  const productGroupKey = productDef?.mailerliteGroup;
-  if (productGroupKey) {
-    const productGroupId = process.env[productGroupKey];
-    if (productGroupId) {
-      groupIds.add(productGroupId);
-    }
-  }
-
-  let subscriptionResult: Awaited<ReturnType<typeof subscribeBuyer>> | null = null;
-  if (groupIds.size > 0) {
-    try {
-      subscriptionResult = await subscribeBuyer(buyer.email, buyer.firstName, buyer.lastName, Array.from(groupIds));
-    } catch (err) {
-      console.error('Failed to subscribe buyer to MailerLite');
-    }
-  }
-
-  if (subscriptionResult?.id) {
-    marketingUpdate.mailerLiteSubscriberId = subscriptionResult.id;
-  }
-  if (subscriptionResult?.status) {
-    marketingUpdate.marketingStatus = subscriptionResult.status;
-    marketingUpdate.marketingStatusAt = new Date();
-  } else {
-    marketingUpdate.marketingStatus = 'subscribed';
-    marketingUpdate.marketingStatusAt = new Date();
-  }
-
-  await prisma.buyer.update({ where: { id: buyer.id }, data: marketingUpdate });
+  await prisma.buyer.update({ where: { id: buyer.id }, data: { marketingOptIn: true } });
 }
 
 /**
@@ -182,13 +139,77 @@ router.post('/session', async (req, res) => {
   const buyerFirstName: string = body.buyer.firstName.trim();
   const buyerLastName: string = body.buyer.lastName.trim();
 
+  type AddonDef = { id: string; name: string; priceCents: number };
+  const addonDefs = spec.addons as AddonDef[];
+  const isAddonDef = (def: AddonDef | undefined): def is AddonDef => Boolean(def);
+  const selectedAddonDefs = (body.addons || [])
+    .filter((addon: { selected?: boolean }) => addon.selected)
+    .map((addon: { id: string }) => addonDefs.find((def) => def.id === addon.id))
+    .filter(isAddonDef);
+
   let buyer: Awaited<ReturnType<typeof prisma.buyer.upsert>>;
+  let order: Awaited<ReturnType<typeof prisma.order.create>>;
   try {
-    buyer = await prisma.buyer.upsert({
-      where: { email: buyerEmail },
-      update: { firstName: buyerFirstName, lastName: buyerLastName },
-      create: { email: buyerEmail, firstName: buyerFirstName, lastName: buyerLastName }
-    });
+    ({ buyer, order } = await prisma.$transaction(async (tx) => {
+      // Single-writer DB transaction keeps buyer/order/item creation atomic,
+      // which is SQLite-safe today and Postgres-friendly as volume grows.
+      const buyerRecord = await tx.buyer.upsert({
+        where: { email: buyerEmail },
+        update: { firstName: buyerFirstName, lastName: buyerLastName },
+        create: { email: buyerEmail, firstName: buyerFirstName, lastName: buyerLastName }
+      });
+
+      let giftId: string | undefined;
+      if (body.gift) {
+        const gift = await tx.gift.create({
+          data: {
+            isGift: body.gift.isGift,
+            recipientEmail: body.gift.recipient?.email,
+            recipientFirstName: body.gift.recipient?.firstName,
+            recipientLastName: body.gift.recipient?.lastName,
+            note: body.gift.recipient?.note,
+            deliverAt: body.gift.recipient?.deliverAt ? new Date(body.gift.recipient.deliverAt) : undefined
+          }
+        });
+        giftId = gift.id;
+      }
+
+      const orderRecord = await tx.order.create({
+        data: {
+          status: method === 'paypal' && !paypalEnabled ? 'paypal_pending_setup' : 'pending',
+          rail: method === 'paypal' ? 'paypal' : 'stripe',
+          subtotalCents,
+          discountCents,
+          taxCents,
+          totalCents,
+          currency: spec.meta.currency,
+          couponCode: body.payment.coupon ? body.payment.coupon.toUpperCase() : null,
+          buyerId: buyerRecord.id,
+          giftId
+        }
+      });
+
+      const orderItems = [
+        {
+          orderId: orderRecord.id,
+          sku: productDef.id,
+          name: productDef.name,
+          unitPriceCents: productDef.priceCents,
+          qty: 1
+        },
+        ...selectedAddonDefs.map((def: AddonDef) => ({
+          orderId: orderRecord.id,
+          sku: def.id,
+          name: def.name,
+          unitPriceCents: def.priceCents,
+          qty: 1
+        }))
+      ];
+
+      await tx.orderItem.createMany({ data: orderItems });
+
+      return { buyer: buyerRecord, order: orderRecord };
+    }));
   } catch (err) {
     if (respondToPrismaError(res, err)) {
       return;
@@ -198,67 +219,12 @@ router.post('/session', async (req, res) => {
 
   await applyMarketingOptIn({
     buyer,
-    productDef: productDef as { mailerliteGroup?: string },
     marketingOptIn: body.consents?.marketingOptIn === true
   });
 
-  let giftId: string | undefined;
-  if (body.gift) {
-    const gift = await prisma.gift.create({
-      data: {
-        isGift: body.gift.isGift,
-        recipientEmail: body.gift.recipient?.email,
-        recipientFirstName: body.gift.recipient?.firstName,
-        recipientLastName: body.gift.recipient?.lastName,
-        note: body.gift.recipient?.note,
-        deliverAt: body.gift.recipient?.deliverAt ? new Date(body.gift.recipient.deliverAt) : undefined
-      }
-    });
-    giftId = gift.id;
-  }
-
-  const order = await prisma.order.create({
-    data: {
-      status: method === 'paypal' && !paypalEnabled ? 'paypal_pending_setup' : 'pending',
-      rail: method === 'paypal' ? 'paypal' : 'stripe',
-      subtotalCents,
-      discountCents,
-      taxCents,
-      totalCents,
-      currency: spec.meta.currency,
-      couponCode: body.payment.coupon ? body.payment.coupon.toUpperCase() : null,
-      buyerId: buyer.id,
-      giftId
-    }
-  });
-
-  await prisma.orderItem.create({
-    data: {
-      orderId: order.id,
-      sku: productDef.id,
-      name: productDef.name,
-      unitPriceCents: productDef.priceCents,
-      qty: 1
-    }
-  });
-  for (const addon of body.addons || []) {
-    if (addon.selected) {
-      const def = spec.addons.find((a) => a.id === addon.id);
-      if (def) {
-        await prisma.orderItem.create({
-          data: {
-            orderId: order.id,
-            sku: def.id,
-            name: def.name,
-            unitPriceCents: def.priceCents,
-            qty: 1
-          }
-        });
-      }
-    }
-  }
-
   if (method === 'paypal') {
+    // Payment-provider calls stay outside the DB transaction to avoid holding locks
+    // across network hops and keep retries idempotent via external ID uniqueness.
     if (!paypalEnabled) {
       return res.status(400).json({
         error: 'PayPal not available yet',
@@ -284,6 +250,8 @@ router.post('/session', async (req, res) => {
     return res.status(500).json({ error: 'Stripe configuration missing' });
   }
 
+  // Stripe API call is intentionally outside the DB transaction for no-regrets
+  // resilience: we can safely retry with an idempotency key without DB contention.
   const intent = await stripe.paymentIntents.create(
     {
       amount: totalCents,
@@ -348,7 +316,6 @@ router.post('/payment-intent', async (req, res) => {
 
   await applyMarketingOptIn({
     buyer: buyerRecord,
-    productDef: productDef as { mailerliteGroup?: string },
     marketingOptIn: consents?.marketingOptIn === true
   });
 
@@ -442,7 +409,6 @@ router.post('/stripe-checkout', async (req, res) => {
 
   await applyMarketingOptIn({
     buyer: buyerRecord,
-    productDef: productDef as { mailerliteGroup?: string },
     marketingOptIn: consents?.marketingOptIn === true
   });
 
@@ -545,7 +511,7 @@ router.get('/stripe-payment-intent/:intentId', async (req, res) => {
   }
 
   const intent = await stripe.paymentIntents.retrieve(req.params.intentId);
-  const order = await prisma.order.findFirst({
+  const order = await prisma.order.findUnique({
     where: { stripePaymentIntentId: intent.id },
     include: { buyer: true, items: true }
   });
@@ -581,7 +547,7 @@ router.post('/confirm', async (req, res) => {
       }
       const pi = await stripe.paymentIntents.retrieve(intentId);
       status = pi.status;
-      order = await prisma.order.findFirst({
+      order = await prisma.order.findUnique({
         where: { stripePaymentIntentId: pi.id },
         include: { buyer: true, items: true }
       });
@@ -594,7 +560,7 @@ router.post('/confirm', async (req, res) => {
     } else if (rail === 'paypal') {
       order = orderId
         ? await prisma.order.findUnique({ where: { id: orderId }, include: { buyer: true, items: true } })
-        : await prisma.order.findFirst({ where: { paypalOrderId: intentId }, include: { buyer: true, items: true } });
+        : await prisma.order.findUnique({ where: { paypalOrderId: intentId }, include: { buyer: true, items: true } });
       status = order?.status ?? 'pending';
     } else {
       return res.status(400).json({ error: 'Unsupported payment rail' });

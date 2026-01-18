@@ -9,7 +9,15 @@
 import spec from '../config/spec.js';
 import { subscribeBuyer as subscribeBuyerToMailerLite } from './mailerlite';
 
-type Buyer = { email: string; firstName: string; lastName: string; marketingOptIn?: boolean | null };
+type Buyer = {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  marketingOptIn?: boolean | null;
+  mailerLiteSubscriberId?: string | null;
+  marketingStatus?: string | null;
+};
 
 export type NotifiableOrder = {
   buyer: Buyer;
@@ -48,7 +56,7 @@ export async function notifyOnPaid(order: NotifiableOrder) {
     }
   }
 
-  if (order.buyer.marketingOptIn) {
+  if (order.buyer.marketingOptIn && !order.buyer.mailerLiteSubscriberId && !order.buyer.marketingStatus) {
     await subscribeToNewsletter(order.buyer);
   }
 }

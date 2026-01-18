@@ -73,7 +73,7 @@ async function testProcessesCompletedCapture() {
     paidAt: null as Date | null,
     notifiedAt: null as Date | null,
     buyer: { email: 'test@example.com', firstName: 'Test', lastName: 'User', marketingOptIn: false },
-    items: [{ sku: 'email-challenge' }]
+    items: [{ sku: 'primary-challenge' }]
   };
   const prisma: PrismaStub = {
     order: {
@@ -184,7 +184,7 @@ async function testDeduplicatesWebhookEvents() {
     paidAt: null as Date | null,
     notifiedAt: null as Date | null,
     buyer: { email: 'dup@example.com', firstName: 'Dup', lastName: 'User', marketingOptIn: false },
-    items: [{ sku: 'email-challenge' }]
+    items: [{ sku: 'primary-challenge' }]
   };
   const seen = new Set<string>();
   const prisma: PrismaStub = {
@@ -247,6 +247,87 @@ async function testDeduplicatesWebhookEvents() {
   console.log('✓ deduplicates PayPal webhook events');
 }
 
+async function testConcurrentDuplicateWebhookDeliveriesNotifyOnce() {
+  const order = {
+    id: 'order-concurrent',
+    status: 'processing',
+    paypalOrderId: 'pp_order_concurrent',
+    paidAt: null as Date | null,
+    notifiedAt: null as Date | null,
+    buyer: { email: 'concurrent@example.com', firstName: 'Concurrent', lastName: 'User', marketingOptIn: false },
+    items: [{ sku: 'primary-challenge' }]
+  };
+  const createdEvents: string[] = [];
+  const seen = new Set<string>();
+  const prisma: PrismaStub = {
+    order: {
+      async findUnique() {
+        return order;
+      },
+      async updateMany(args) {
+        if (args.data.status) {
+          order.status = args.data.status;
+        }
+        if (args.data.paidAt) {
+          order.paidAt = args.data.paidAt;
+        }
+        if (args.data.notifiedAt) {
+          order.notifiedAt = args.data.notifiedAt;
+        }
+        return { count: 1 };
+      }
+    },
+    webhookEvent: {
+      async create(args) {
+        if (seen.has(args.data.eventId)) {
+          throw new Prisma.PrismaClientKnownRequestError('Duplicate', {
+            code: 'P2002',
+            clientVersion: 'test'
+          });
+        }
+        seen.add(args.data.eventId);
+        createdEvents.push(args.data.eventId);
+        return { id: 'evt-concurrent' };
+      }
+    },
+    async $transaction(fn) {
+      return fn(prisma);
+    }
+  };
+
+  let notifiedCount = 0;
+  const handler: Handler = createPayPalWebhookHandler({
+    verifySignature: async () => true,
+    prisma: prisma as any,
+    notifyPaid: async () => {
+      notifiedCount += 1;
+    }
+  });
+
+  const payload = {
+    id: 'wh_concurrent_dupe',
+    event_type: 'PAYMENT.CAPTURE.COMPLETED',
+    resource: {
+      supplementary_data: { related_ids: { order_id: 'pp_order_concurrent' } }
+    }
+  };
+  const requestA = createRequest(payload);
+  const requestB = createRequest(payload);
+
+  await Promise.all([
+    handler(requestA as any, new MockResponse() as any),
+    handler(requestB as any, new MockResponse() as any)
+  ]);
+
+  assert.equal(notifiedCount, 1);
+  assert.equal(order.status, 'succeeded');
+  assert.equal(order.paidAt !== null, true);
+  assert.equal(order.notifiedAt !== null, true);
+  assert.equal(createdEvents.length, 1);
+  assert.equal(createdEvents[0], 'wh_concurrent_dupe');
+  console.log('✓ PayPal concurrent duplicate webhook deliveries notify only once');
+}
+
 async function testOutOfOrderWebhookDoesNotRegress() {
   const order = {
     id: 'order-ooo',
@@ -254,7 +335,7 @@ async function testOutOfOrderWebhookDoesNotRegress() {
     paidAt: new Date(),
     notifiedAt: null as Date | null,
     buyer: { email: 'order@example.com', firstName: 'Order', lastName: 'User', marketingOptIn: false },
-    items: [{ sku: 'email-challenge' }]
+    items: [{ sku: 'primary-challenge' }]
   };
   const prisma: PrismaStub = {
     order: {
@@ -303,5 +384,6 @@ void (async () => {
   await testProcessesCompletedCapture();
   await testRejectsInvalidSignature();
   await testDeduplicatesWebhookEvents();
+  await testConcurrentDuplicateWebhookDeliveriesNotifyOnce();
   await testOutOfOrderWebhookDoesNotRegress();
 })();

@@ -1,8 +1,32 @@
-# Email Challenge Checkout Backend
+# Course Challenge Checkout Backend
 
-Backend built with Express, Prisma and SQLite implementing multi-rail checkout with Stripe and PayPal.
+Backend built with Express, Prisma, and SQLite implementing multi-rail checkout with Stripe and PayPal.
 
-The checkout flow now supports multiple products defined in `spec.json`.
+This repository is a **portfolio piece** showcasing production-minded checkout flows (idempotency, webhooks, and observability). I plan to **migrate from SQLite to Postgres** as I continue learning about production-ready systems and scalability.
+
+> **AI acknowledgment:** The majority of the work on this project was created with the help of AI tools. I used AI for scaffolding, logic, iteration, and reviews while keeping final decisions, validation, and integration in my control. I cannot write code in JavaScript, TypeScript, HTML, or CSS beyond a begginers level, let alone at the level demonstrated in this build.
+
+The checkout flow supports multiple products defined in `spec.json`.
+
+## Architecture (written diagram)
+
+```
+Browser / Client
+  ├─ POST /api/checkout/session        → validates request → DB write (buyer/order/items) → Stripe/PayPal init
+  ├─ POST /api/checkout/payment-intent → validates request → DB write (buyer/order/items) → Stripe intent
+  ├─ POST /api/checkout/stripe-checkout→ validates request → DB write (buyer/order/items) → Stripe session
+  └─ POST /api/checkout/confirm        → fetches provider state → DB read-only status
+
+Stripe / PayPal Webhooks
+  ├─ POST /webhooks/stripe → signature verify → DB receipt + monotonic status update → notify MailerLite
+  └─ POST /webhooks/paypal → signature verify → DB receipt + monotonic status update → notify MailerLite
+
+MailerLite Webhooks
+  └─ POST /webhooks/mailerlite → signature verify → DB marketing state update
+
+SQLite (Prisma)
+  └─ buyers / orders / items / webhook_events
+```
 
 ## Setup
 
@@ -127,7 +151,7 @@ approve the payment; no real funds move in this environment.
   `src/config/payments.ts` (`testMode = true`) or defining the `TEST_MODE`
   environment variable. When test mode is enabled the backend uses Stripe test
   keys and PayPal's sandbox API endpoints.
-- Rate limiting: 20 requests/minute per IP.
+- Rate limiting: 60 requests/minute per IP for `/api/checkout/session`, `/api/checkout/confirm`, `/webhooks/stripe`, `/webhooks/paypal`, and `/webhooks/mailerlite`.
 - Idempotency: supply `Idempotency-Key` header on POST requests to reuse responses. Tune cache limits with the
   `IDEMPOTENCY_CACHE_MAX` (entries) and `IDEMPOTENCY_CACHE_TTL_MS` (milliseconds) environment variables.
 - MailerLite: on successful payment the buyer is subscribed to configured groups.

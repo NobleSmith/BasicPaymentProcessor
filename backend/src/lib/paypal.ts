@@ -11,32 +11,59 @@ import { getPayPalApiBase, getPayPalCredentials } from '../config/payments';
 
 type PayPalAccess = { apiBase: string; accessToken: string };
 
+type PayPalAccessCache = PayPalAccess & { expiresAt: number };
+
+// Cache the OAuth token to reduce webhook verification overhead and improve throughput.
+let cachedPayPalAccess: PayPalAccessCache | null = null;
+let refreshPromise: Promise<PayPalAccess> | null = null;
+
 /**
  * Exchanges the configured client credentials for an OAuth access token. Used
  * internally prior to each API call.
  */
 async function getPayPalAccessToken(): Promise<PayPalAccess> {
+  const bufferMs = 60_000;
+  const now = Date.now();
+  if (cachedPayPalAccess && cachedPayPalAccess.expiresAt - bufferMs > now) {
+    return cachedPayPalAccess;
+  }
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
   const { clientId, clientSecret } = getPayPalCredentials();
   if (!clientId || !clientSecret) {
     throw new Error('Missing PayPal credentials');
   }
   const auth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
   const apiBase = getPayPalApiBase();
-  const tokenRes = await fetch(`${apiBase}/v1/oauth2/token`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Basic ${auth}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Accept: 'application/json'
-    },
-    body: 'grant_type=client_credentials'
-  });
-  const tokenBody = await tokenRes.json().catch(() => ({}));
-  if (!tokenRes.ok || !tokenBody.access_token) {
-    const message = tokenBody.error_description || tokenBody.message || 'Unable to obtain PayPal access token';
-    throw new Error(message);
+
+  refreshPromise = (async () => {
+    const tokenRes = await fetch(`${apiBase}/v1/oauth2/token`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${auth}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json'
+      },
+      body: 'grant_type=client_credentials'
+    });
+    const tokenBody = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok || !tokenBody.access_token) {
+      const message = tokenBody.error_description || tokenBody.message || 'Unable to obtain PayPal access token';
+      throw new Error(message);
+    }
+    const expiresInSeconds = typeof tokenBody.expires_in === 'number' ? tokenBody.expires_in : 300;
+    const expiresAt = Date.now() + expiresInSeconds * 1000;
+    cachedPayPalAccess = { apiBase, accessToken: tokenBody.access_token as string, expiresAt };
+    return cachedPayPalAccess;
+  })();
+
+  try {
+    return await refreshPromise;
+  } finally {
+    refreshPromise = null;
   }
-  return { apiBase, accessToken: tokenBody.access_token as string };
 }
 
 /**
@@ -117,19 +144,32 @@ export async function verifyPayPalWebhookSignature(headers: IncomingHttpHeaders,
   }
 
   const { apiBase, accessToken } = await getPayPalAccessToken();
-  const verifyRes = await fetch(`${apiBase}/v1/notifications/verify-webhook-signature`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
-    body: JSON.stringify({
-      auth_algo: authAlgo,
-      cert_url: certUrl,
-      transmission_id: transmissionId,
-      transmission_sig: signature,
-      transmission_time: timestamp,
-      webhook_id: webhookId,
-      webhook_event: eventBody
-    })
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 5_000);
+  let verifyRes: Response;
+  try {
+    verifyRes = await fetch(`${apiBase}/v1/notifications/verify-webhook-signature`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({
+        auth_algo: authAlgo,
+        cert_url: certUrl,
+        transmission_id: transmissionId,
+        transmission_sig: signature,
+        transmission_time: timestamp,
+        webhook_id: webhookId,
+        webhook_event: eventBody
+      }),
+      signal: controller.signal
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('PayPal verification timed out');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
   const verifyBody = await verifyRes.json().catch(() => ({}));
   if (!verifyRes.ok) {
     const message = verifyBody.message || 'Failed to verify PayPal webhook signature';

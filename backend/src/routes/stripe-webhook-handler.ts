@@ -64,6 +64,8 @@ const STRIPE_STATUS_RANK: Record<StripeStatusTier, number> = {
   refunded: 4
 };
 
+// Status ranks enforce monotonic status updates, a no-regrets approach for
+// out-of-order webhook delivery across Postgres/SQLite.
 function getStatusRank(status?: string | null): number {
   if (!status) return STRIPE_STATUS_RANK.unknown;
   return STRIPE_STATUS_RANK[STRIPE_STATUS_TIER[status] ?? 'unknown'];
@@ -90,6 +92,8 @@ async function recordWebhookReceipt({
   type?: string;
   orderId?: string | null;
 }) {
+  // Receipt dedupe relies on external ID uniqueness enforced by the database.
+  // This is Postgres-friendly and guards against duplicate notifications.
   try {
     await prisma.webhookEvent.create({
       data: { provider, eventId, type, orderId: orderId ?? null }
@@ -149,6 +153,8 @@ export async function processStripeWebhookEvent({
     const orderId = getMetadataOrderId(intent.metadata);
     const now = new Date();
     const outcome = await prismaClient.$transaction(async (tx) => {
+      // Single-writer DB transaction: record receipt + mutate order so we avoid
+      // double-processing and keep monotonic status guarantees intact.
       const order = await findOrderByStripeIntent(tx.order, orderId, intent.id);
       const receipt = await recordWebhookReceipt({
         prisma: { webhookEvent: tx.webhookEvent },
@@ -158,19 +164,20 @@ export async function processStripeWebhookEvent({
         orderId: order?.id ?? orderId
       });
       if (receipt.duplicate) {
-        return { outcome: 'duplicate', order: null };
+        return { outcome: 'duplicate', orderId: order?.id ?? orderId ?? null, order: null };
       }
       if (!order) {
-        return { outcome: 'not_found', order: null };
+        return { outcome: 'not_found', orderId: orderId ?? null, order: null };
       }
 
       const currentRank = getStatusRank(order.status);
       const nextRank = getStatusRank('succeeded');
-      // Stripe events can arrive out of order, so never let a late success regress terminal states.
+      // Monotonic status: Stripe events can arrive out of order, so never let a late success regress terminal states.
       if (nextRank < currentRank || STRIPE_STATUS_TIER[order.status] === 'failed') {
-        return { outcome: 'ignored', order: null };
+        return { outcome: 'ignored', orderId: order.id, order: null };
       }
 
+      // Receipt dedupe alone doesn't prevent double mail; claim notification with a nullable timestamp.
       await tx.order.updateMany({
         where: {
           id: order.id,
@@ -181,28 +188,41 @@ export async function processStripeWebhookEvent({
           paidAt: order.paidAt ?? now
         }
       });
-      return { outcome: 'applied', order };
-    });
-
-    if (outcome.outcome === 'applied' && outcome.order) {
-      const claim = await prismaClient.order.updateMany({
-        where: { id: outcome.order.id, notifiedAt: null },
+      const claim = await tx.order.updateMany({
+        where: { id: order.id, notifiedAt: null },
         data: { notifiedAt: now }
       });
-      if (claim.count === 1) {
-        const paidOrder = await prismaClient.order.findUnique({
-          where: { id: outcome.order.id },
-          include: { buyer: true, items: true }
-        });
-        if (paidOrder) {
-          await notifyPaid(paidOrder);
-        }
-      }
+      const paidOrder =
+        claim.count === 1
+          ? await tx.order.findUnique({
+              where: { id: order.id },
+              include: { buyer: true, items: true }
+            })
+          : null;
+      return { outcome: 'applied', orderId: order.id, order: paidOrder };
+    });
+
+    let notified = false;
+    if (outcome.outcome === 'applied' && outcome.order) {
+      // Notification claim ensures exactly-once email even if the webhook is replayed.
+      notified = true;
+      await notifyPaid(outcome.order);
     }
+
+    console.info('stripe webhook processed', {
+      provider: 'stripe',
+      eventId: event.id,
+      eventType: event.type,
+      paymentIntentId: intent.id,
+      orderId: outcome.orderId,
+      outcome: outcome.outcome,
+      notified
+    });
   } else if (event.type === 'payment_intent.payment_failed') {
     const intent = event.data.object as Stripe.PaymentIntent;
     const orderId = getMetadataOrderId(intent.metadata);
-    await prismaClient.$transaction(async (tx) => {
+    const outcome = await prismaClient.$transaction(async (tx) => {
+      // Receipt dedupe + monotonic status prevents out-of-order failure events from regressing paid orders.
       const order = await findOrderByStripeIntent(tx.order, orderId, intent.id);
       const receipt = await recordWebhookReceipt({
         prisma: { webhookEvent: tx.webhookEvent },
@@ -212,16 +232,31 @@ export async function processStripeWebhookEvent({
         orderId: order?.id ?? orderId
       });
       if (receipt.duplicate || !order) {
-        return;
+        return {
+          outcome: receipt.duplicate ? 'duplicate' : 'not_found',
+          orderId: order?.id ?? orderId ?? null
+        };
       }
       const currentRank = getStatusRank(order.status);
       const nextRank = getStatusRank('failed');
       if (nextRank < currentRank) {
-        return;
+        return { outcome: 'ignored', orderId: order.id };
       }
       if (order.status !== 'failed') {
         await tx.order.update({ where: { id: order.id }, data: { status: 'failed' } });
+        return { outcome: 'applied', orderId: order.id };
       }
+      return { outcome: 'ignored', orderId: order.id };
+    });
+
+    console.info('stripe webhook processed', {
+      provider: 'stripe',
+      eventId: event.id,
+      eventType: event.type,
+      paymentIntentId: intent.id,
+      orderId: outcome.orderId,
+      outcome: outcome.outcome,
+      notified: false
     });
   } else if (event.type === 'charge.refunded') {
     const charge = event.data.object as Stripe.Charge;
@@ -230,7 +265,8 @@ export async function processStripeWebhookEvent({
       typeof charge.payment_intent === 'string'
         ? charge.payment_intent
         : charge.payment_intent?.id;
-    await prismaClient.$transaction(async (tx) => {
+    const outcome = await prismaClient.$transaction(async (tx) => {
+      // Refunds follow the same monotonic status guard so partial or stale events don't regress state.
       const order = await findOrderByCharge(tx.order, orderId, paymentIntentId);
       const receipt = await recordWebhookReceipt({
         prisma: { webhookEvent: tx.webhookEvent },
@@ -240,16 +276,32 @@ export async function processStripeWebhookEvent({
         orderId: order?.id ?? orderId
       });
       if (receipt.duplicate || !order) {
-        return;
+        return {
+          outcome: receipt.duplicate ? 'duplicate' : 'not_found',
+          orderId: order?.id ?? orderId ?? null
+        };
       }
       const currentRank = getStatusRank(order.status);
       const nextRank = getStatusRank('refunded');
       if (nextRank < currentRank) {
-        return;
+        return { outcome: 'ignored', orderId: order.id };
       }
       if (order.status !== 'refunded') {
         await tx.order.update({ where: { id: order.id }, data: { status: 'refunded' } });
+        return { outcome: 'applied', orderId: order.id };
       }
+      return { outcome: 'ignored', orderId: order.id };
+    });
+
+    console.info('stripe webhook processed', {
+      provider: 'stripe',
+      eventId: event.id,
+      eventType: event.type,
+      paymentIntentId,
+      chargeId: charge.id,
+      orderId: outcome.orderId,
+      outcome: outcome.outcome,
+      notified: false
     });
   }
 }

@@ -51,7 +51,7 @@ async function testDeduplicatesStripeEvents() {
     notifiedAt: null as Date | null,
     stripePaymentIntentId: 'pi-dup',
     buyer: { email: 'dup@example.com', firstName: 'Dup', lastName: 'User', marketingOptIn: false },
-    items: [{ sku: 'email-challenge' }]
+    items: [{ sku: 'primary-challenge' }]
   };
   const seen = new Set<string>();
   let updateManyCalls = 0;
@@ -244,7 +244,7 @@ async function testRefundedOrderIgnoresPaymentSuccess() {
     notifiedAt: new Date(),
     stripePaymentIntentId: 'pi-refunded-success',
     buyer: { email: 'refund@example.com', firstName: 'Refunded', lastName: 'Buyer', marketingOptIn: false },
-    items: [{ sku: 'email-challenge' }]
+    items: [{ sku: 'primary-challenge' }]
   };
   let updateManyCalls = 0;
   const prisma: PrismaStub = {
@@ -301,7 +301,7 @@ async function testFailedOrderIgnoresPaymentSuccess() {
     notifiedAt,
     stripePaymentIntentId: 'pi-failed-success',
     buyer: { email: 'failed@example.com', firstName: 'Failed', lastName: 'Buyer', marketingOptIn: false },
-    items: [{ sku: 'email-challenge' }]
+    items: [{ sku: 'primary-challenge' }]
   };
   let updateManyCalls = 0;
   const prisma: PrismaStub = {
@@ -369,7 +369,7 @@ async function testStripeSuccessAfterRefundDoesNotRegress() {
     notifiedAt,
     stripePaymentIntentId: 'pi_test_123',
     buyer: { email: 'late-success@example.com', firstName: 'Late', lastName: 'Success', marketingOptIn: false },
-    items: [{ sku: 'email-challenge' }]
+    items: [{ sku: 'primary-challenge' }]
   };
   const prisma: PrismaStub = {
     order: {

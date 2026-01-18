@@ -117,6 +117,8 @@ async function recordWebhookReceipt({
   type?: string;
   orderId?: string | null;
 }) {
+  // Receipt dedupe uses external ID uniqueness; no extra logic, just DB enforcement
+  // that works in SQLite now and scales to Postgres later.
   try {
     await prisma.webhookEvent.create({
       data: { provider, eventId, type, orderId: orderId ?? null }
@@ -166,6 +168,7 @@ export function createPayPalWebhookHandler(deps: PayPalWebhookDependencies) {
       return res.status(400).send('Expected raw PayPal body');
     }
 
+    // Keep the raw body boundary intact so signature verification is reliable.
     let event: PayPalEvent;
     try {
       event = JSON.parse(rawBody.toString('utf8')) as PayPalEvent;
@@ -185,6 +188,7 @@ export function createPayPalWebhookHandler(deps: PayPalWebhookDependencies) {
       return res.status(400).send('Invalid PayPal signature');
     }
 
+    // Order ID extraction is defensive against PayPal's varying payload shapes.
     const paypalOrderId = extractPayPalOrderId(event);
     const update = paypalOrderId ? STATUS_BY_EVENT[event.event_type ?? ''] : undefined;
     const eventId = typeof event.id === 'string' ? event.id : undefined;
@@ -197,26 +201,29 @@ export function createPayPalWebhookHandler(deps: PayPalWebhookDependencies) {
     try {
       const now = new Date();
       const outcome = await deps.prisma.$transaction(async (tx) => {
+        // Single-writer transaction: receipt dedupe + status update to avoid duplicates.
+        const order = (await tx.order.findUnique({
+          where: { paypalOrderId } as any,
+          include: { buyer: true, items: true }
+        })) as PayPalOrderRecord | null;
         const receipt = await recordWebhookReceipt({
           prisma: tx as unknown as { webhookEvent: PrismaWebhookEventClient },
           provider: 'paypal',
           eventId,
-          type: eventType
+          type: eventType,
+          orderId: order?.id
         });
         if (receipt.duplicate) {
           return { outcome: 'duplicate', orderId: null, order: null, notify: false };
         }
 
-        const order = (await tx.order.findUnique({
-          where: { paypalOrderId } as any,
-          include: { buyer: true, items: true }
-        })) as PayPalOrderRecord | null;
         if (!order) {
           return { outcome: 'not_found', orderId: null, order: null, notify: false };
         }
 
         const currentRank = getStatusRank(order.status);
         const nextRank = getStatusRank(update.status);
+        // Monotonic status keeps out-of-order webhooks from regressing order state.
         if (nextRank < currentRank) {
           return { outcome: 'ignored', orderId: order.id, order: null, notify: false };
         }
@@ -241,6 +248,7 @@ export function createPayPalWebhookHandler(deps: PayPalWebhookDependencies) {
           return { outcome: 'applied', orderId: order.id, order: null, notify: false };
         }
 
+        // Notification claim avoids double-sending when multiple captures replay.
         const claim = await tx.order.updateMany({
           where: { id: order.id, notifiedAt: null },
           data: { notifiedAt: now }
